@@ -226,11 +226,19 @@ jobs:
     if: needs.release-risk.outputs.outcome == 'ship'
     runs-on: ubuntu-latest
     steps:
-      - name: Record automatic authorization
+      - name: Revalidate artifact and record automatic authorization
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_DIGEST: ${{ needs.release-risk.outputs.artifact_digest }}
         run: |
+          set -euo pipefail
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name "todo-api-${{ inputs.candidate_sha }}"
+          actual="sha256:$(sha256sum todo-api.tgz | cut -d' ' -f1)"
+          test "$actual" = "$EXPECTED_DIGEST"
           echo "## Shadow deployment authorized" >> "$GITHUB_STEP_SUMMARY"
           echo "Report \`${{ needs.release-risk.outputs.report_id }}\` returned \`ship\` for \`${{ needs.release-risk.outputs.candidate_sha }}\`." >> "$GITHUB_STEP_SUMMARY"
-          echo "No real deployment is performed by this lab workflow." >> "$GITHUB_STEP_SUMMARY"
+          echo "Artifact \`$EXPECTED_DIGEST\` was revalidated. No real deployment is performed by this lab workflow." >> "$GITHUB_STEP_SUMMARY"
 
   shadow-deploy-approved-exception:
     name: Shadow deployment authorized by human exception
