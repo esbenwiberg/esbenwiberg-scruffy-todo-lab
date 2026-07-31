@@ -7,7 +7,7 @@ import { request, type RequestOptions } from "node:https";
 export function fetchLegacyTodo(origin: string): Promise<number> {
   const options: RequestOptions = {
     method: "GET",
-    rejectUnauthorized: false,
+    rejectUnauthorized: true,
   };
 
   return new Promise((resolve, reject) => {
