@@ -160,7 +160,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: scruffy-release-envelope-${{ inputs.candidate_sha }}
-          path: scruffy/release-envelope.json
+          path: release-envelope.json
           if-no-files-found: error
           retention-days: 14
 
