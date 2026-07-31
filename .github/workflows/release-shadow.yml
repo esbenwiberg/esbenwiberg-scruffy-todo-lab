@@ -105,7 +105,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: esbenwiberg/scruffy
-          ref: feature/cd-release-gate
+          # Pin the reviewed CD implementation; never execute a moving branch in deployment authority.
+          ref: 291eeec08be023800d8c6132c7cc67ec39121478
           path: scruffy
 
       - uses: actions/setup-node@v4
