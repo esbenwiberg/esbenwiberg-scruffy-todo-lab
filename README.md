@@ -1,7 +1,7 @@
 # Scruffy TODO Lab
 
 A deliberately small TypeScript TODO API used to exercise Scruffy's live GitHub
-review gates. This is a private, disposable test repository—not a production
+review gates. This is a public, disposable test repository—not a production
 application.
 
 ## Run locally
