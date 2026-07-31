@@ -183,6 +183,7 @@ jobs:
           CANDIDATE_SHA: ${{ needs.release-risk.outputs.candidate_sha }}
           TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
           RATIONALE: ${{ inputs.exception_rationale }}
+          REQUESTER: ${{ github.actor }}
         run: |
           set -euo pipefail
           gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name "todo-api-${{ inputs.candidate_sha }}"
@@ -191,6 +192,14 @@ jobs:
 
           reviews="$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/approvals")"
           reviewer="$(jq -r '[.[] | select(.state == "approved")] | last | .user.login // "recorded-by-github-environment"' <<<"$reviews")"
+          # The responsibility checkbox/rationale belong to the workflow requester.
+          # Until a dedicated sign-off UI exists, require that same human to be the
+          # protected-environment approver so acceptance cannot be attributed to
+          # somebody who never supplied it.
+          test "$reviewer" = "$REQUESTER" || {
+            echo "Environment reviewer '$reviewer' differs from responsibility accepter '$REQUESTER'";
+            exit 1;
+          }
           reviewed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           jq -n \
@@ -199,10 +208,11 @@ jobs:
             --arg artifact_digest "$EXPECTED_DIGEST" \
             --arg target_environment "$TARGET_ENVIRONMENT" \
             --arg rationale "$RATIONALE" \
+            --arg requester "$REQUESTER" \
             --arg reviewer "$reviewer" \
             --arg reviewed_at "$reviewed_at" \
             --arg workflow_run "${{ github.run_id }}" \
-            '{report_id:$report_id,candidate_sha:$candidate_sha,artifact_digest:$artifact_digest,target_environment:$target_environment,rationale:$rationale,responsibility_accepted:true,reviewer:$reviewer,reviewed_at:$reviewed_at,workflow_run:$workflow_run}' \
+            '{report_id:$report_id,candidate_sha:$candidate_sha,artifact_digest:$artifact_digest,target_environment:$target_environment,rationale:$rationale,responsibility_accepted:true,responsibility_accepted_by:$requester,reviewer:$reviewer,reviewed_at:$reviewed_at,workflow_run:$workflow_run}' \
             > approval-attestation.json
 
           {
@@ -259,5 +269,6 @@ jobs:
           test "$(jq -r .artifact_digest approval-attestation.json)" = "${{ needs.release-risk.outputs.artifact_digest }}"
           test "$(jq -r .target_environment approval-attestation.json)" = "${{ inputs.target_environment }}"
           test "$(jq -r .responsibility_accepted approval-attestation.json)" = "true"
+          test "$(jq -r .responsibility_accepted_by approval-attestation.json)" = "$(jq -r .reviewer approval-attestation.json)"
           echo "## Shadow deployment authorized after human exception" >> "$GITHUB_STEP_SUMMARY"
           echo "Approval and artifact envelope revalidated. No real deployment is performed by this lab workflow." >> "$GITHUB_STEP_SUMMARY"
