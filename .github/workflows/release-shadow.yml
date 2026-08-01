@@ -86,7 +86,7 @@ jobs:
       contents: read
       id-token: write
     # Immutable service-owned workflow pin. Do not replace with a moving ref.
-    uses: esbenwiberg/scruffy/.github/workflows/release-authority-shadow.yml@bf64208d8633c0fb5921bcd1ef8300d79e63b78c
+    uses: esbenwiberg/scruffy/.github/workflows/release-authority-shadow.yml@fa9ad8620d150ba638ba4d6ec7a601243c0afa66
     with:
       candidate_sha: ${{ inputs.candidate_sha }}
       previous_release_sha: ${{ inputs.previous_release_sha }}
