@@ -1,4 +1,4 @@
-name: release shadow
+name: Scruffy hosted release-authority shadow proof
 
 on:
   workflow_dispatch:
@@ -7,38 +7,44 @@ on:
         description: Exact source commit SHA produced by the build
         required: true
         type: string
-      previous_deployed_sha:
-        description: Exact previously deployed source SHA
-        required: true
+      previous_release_sha:
+        description: Exact previous release SHA; leave empty only for a first release
+        required: false
+        default: ""
         type: string
       target_environment:
-        description: Logical deployment target
+        description: Logical release target allowed by the hosted authority
         required: true
         default: shadow-production
         type: string
       exception_rationale:
         description: Required only when Scruffy returns sign-off-required
         required: false
+        default: ""
         type: string
-      accept_responsibility:
+      responsibility_accepted:
         description: I accept responsibility for an approved release exception
         required: false
         default: false
         type: boolean
 
+# The called workflow cannot elevate beyond the caller. No publication,
+# deployment, package, status, issue, pull-request, or other write permission is
+# granted. id-token:write is used only for short-lived Scruffy OIDC calls.
 permissions:
   contents: read
-  actions: read
-  deployments: read
+  id-token: write
 
 concurrency:
-  group: release-shadow-${{ inputs.target_environment }}-${{ inputs.candidate_sha }}
+  group: scruffy-shadow-${{ inputs.target_environment }}-${{ inputs.candidate_sha }}
   cancel-in-progress: false
 
 jobs:
   build:
-    name: Build immutable candidate artifact
+    name: Build and digest the exact candidate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       artifact_digest: ${{ steps.artifact.outputs.digest }}
     steps:
@@ -61,214 +67,30 @@ jobs:
         id: artifact
         shell: bash
         run: |
-          set -euo pipefail
+          set -Eeuo pipefail
+          umask 077
           tar -czf todo-api.tgz dist package.json
           digest="sha256:$(sha256sum todo-api.tgz | cut -d' ' -f1)"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "### Candidate artifact" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Source: \`${{ inputs.candidate_sha }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Digest: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: todo-api-${{ inputs.candidate_sha }}
-          path: todo-api.tgz
-          if-no-files-found: error
-          retention-days: 14
-
-  release-risk:
-    name: Scruffy CD release risk
-    needs: build
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: scruffy
-          POSTGRES_PASSWORD: scruffy
-          POSTGRES_DB: scruffy
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U scruffy -d scruffy"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 30
-    outputs:
-      outcome: ${{ steps.scruffy.outputs.outcome }}
-      report_id: ${{ steps.scruffy.outputs.report_id }}
-      candidate_sha: ${{ steps.scruffy.outputs.candidate_sha }}
-      signoff_required: ${{ steps.scruffy.outputs.signoff_required }}
-      artifact_digest: ${{ needs.build.outputs.artifact_digest }}
-    steps:
-      - name: Check out Scruffy CD implementation
-        uses: actions/checkout@v4
-        with:
-          repository: esbenwiberg/scruffy
-          # Pin the reviewed CD implementation; never execute a moving branch in deployment authority.
-          ref: 291eeec08be023800d8c6132c7cc67ec39121478
-          path: scruffy
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install Scruffy
-        working-directory: scruffy
-        run: npm ci
-
-      - name: Analyze release candidate
-        id: scruffy
-        working-directory: scruffy
-        env:
-          GH_TOKEN: ${{ github.token }}
-          DATABASE_URL: postgres://scruffy:scruffy@127.0.0.1:5432/scruffy
-          SCRUFFY_MODEL_BACKEND: fake
-          SCRUFFY_SCM_READER: gh-cli
-        run: >-
-          npm run scruffy:release --
-          "${{ github.repository }}"
-          "${{ inputs.candidate_sha }}"
-          "${{ inputs.previous_deployed_sha }}"
-
-      - name: Validate deployment envelope and exception inputs
-        shell: bash
-        env:
-          OUTCOME: ${{ steps.scruffy.outputs.outcome }}
-          REPORT_ID: ${{ steps.scruffy.outputs.report_id }}
-          CANDIDATE_SHA: ${{ steps.scruffy.outputs.candidate_sha }}
-          ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-          RATIONALE: ${{ inputs.exception_rationale }}
-          ACCEPT: ${{ inputs.accept_responsibility }}
-        run: |
-          set -euo pipefail
-          test "$CANDIDATE_SHA" = "${{ inputs.candidate_sha }}"
-          if [ "$OUTCOME" = "sign-off-required" ]; then
-            test "$ACCEPT" = "true" || { echo "Responsibility acceptance is required"; exit 1; }
-            test "${#RATIONALE}" -ge 10 || { echo "Exception rationale must contain at least 10 characters"; exit 1; }
-          fi
-          jq -n \
-            --arg report_id "$REPORT_ID" \
-            --arg outcome "$OUTCOME" \
-            --arg candidate_sha "$CANDIDATE_SHA" \
-            --arg artifact_digest "$ARTIFACT_DIGEST" \
-            --arg target_environment "$TARGET_ENVIRONMENT" \
-            --arg rationale "$RATIONALE" \
-            '{report_id:$report_id,outcome:$outcome,candidate_sha:$candidate_sha,artifact_digest:$artifact_digest,target_environment:$target_environment,exception_rationale:$rationale}' \
-            > release-envelope.json
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: scruffy-release-envelope-${{ inputs.candidate_sha }}
-          path: release-envelope.json
-          if-no-files-found: error
-          retention-days: 14
-
-  approve-exception:
-    name: Human release exception
-    needs: [build, release-risk]
-    if: needs.release-risk.outputs.outcome == 'sign-off-required'
-    runs-on: ubuntu-latest
-    environment:
-      name: scruffy-production-signoff
-      url: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
-    steps:
-      - name: Revalidate artifact and record approval
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_DIGEST: ${{ needs.release-risk.outputs.artifact_digest }}
-          REPORT_ID: ${{ needs.release-risk.outputs.report_id }}
-          CANDIDATE_SHA: ${{ needs.release-risk.outputs.candidate_sha }}
-          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
-          RATIONALE: ${{ inputs.exception_rationale }}
-          REQUESTER: ${{ github.actor }}
-        run: |
-          set -euo pipefail
-          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name "todo-api-${{ inputs.candidate_sha }}"
-          actual="sha256:$(sha256sum todo-api.tgz | cut -d' ' -f1)"
-          test "$actual" = "$EXPECTED_DIGEST"
-
-          reviews="$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/approvals")"
-          reviewer="$(jq -r '[.[] | select(.state == "approved")] | last | .user.login // "recorded-by-github-environment"' <<<"$reviews")"
-          # The responsibility checkbox/rationale belong to the workflow requester.
-          # Until a dedicated sign-off UI exists, require that same human to be the
-          # protected-environment approver so acceptance cannot be attributed to
-          # somebody who never supplied it.
-          test "$reviewer" = "$REQUESTER" || {
-            echo "Environment reviewer '$reviewer' differs from responsibility accepter '$REQUESTER'";
-            exit 1;
-          }
-          reviewed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-          jq -n \
-            --arg report_id "$REPORT_ID" \
-            --arg candidate_sha "$CANDIDATE_SHA" \
-            --arg artifact_digest "$EXPECTED_DIGEST" \
-            --arg target_environment "$TARGET_ENVIRONMENT" \
-            --arg rationale "$RATIONALE" \
-            --arg requester "$REQUESTER" \
-            --arg reviewer "$reviewer" \
-            --arg reviewed_at "$reviewed_at" \
-            --arg workflow_run "${{ github.run_id }}" \
-            '{report_id:$report_id,candidate_sha:$candidate_sha,artifact_digest:$artifact_digest,target_environment:$target_environment,rationale:$rationale,responsibility_accepted:true,responsibility_accepted_by:$requester,reviewer:$reviewer,reviewed_at:$reviewed_at,workflow_run:$workflow_run}' \
-            > approval-attestation.json
-
           {
-            echo "## Release exception approved"
-            echo
-            echo "**Human responsibility:** $reviewer accepted responsibility for deploying candidate \`$CANDIDATE_SHA\` and artifact \`$EXPECTED_DIGEST\` despite the unresolved risks in report \`$REPORT_ID\`. Scruffy has not certified this deployment as safe."
-            echo
-            echo "- Target: \`$TARGET_ENVIRONMENT\`"
-            echo "- Rationale: $RATIONALE"
+            echo "### Candidate artifact"
+            echo "- Source: \`${{ inputs.candidate_sha }}\`"
+            echo "- Digest: \`$digest\`"
+            echo "- Publication/deployment: none"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: scruffy-approval-${{ inputs.candidate_sha }}
-          path: approval-attestation.json
-          if-no-files-found: error
-          retention-days: 14
-
-  shadow-deploy-ship:
-    name: Shadow deployment authorized automatically
-    needs: [build, release-risk]
-    if: needs.release-risk.outputs.outcome == 'ship'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Revalidate artifact and record automatic authorization
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EXPECTED_DIGEST: ${{ needs.release-risk.outputs.artifact_digest }}
-        run: |
-          set -euo pipefail
-          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name "todo-api-${{ inputs.candidate_sha }}"
-          actual="sha256:$(sha256sum todo-api.tgz | cut -d' ' -f1)"
-          test "$actual" = "$EXPECTED_DIGEST"
-          echo "## Shadow deployment authorized" >> "$GITHUB_STEP_SUMMARY"
-          echo "Report \`${{ needs.release-risk.outputs.report_id }}\` returned \`ship\` for \`${{ needs.release-risk.outputs.candidate_sha }}\`." >> "$GITHUB_STEP_SUMMARY"
-          echo "Artifact \`$EXPECTED_DIGEST\` was revalidated. No real deployment is performed by this lab workflow." >> "$GITHUB_STEP_SUMMARY"
-
-  shadow-deploy-approved-exception:
-    name: Shadow deployment authorized by human exception
-    needs: [build, release-risk, approve-exception]
-    if: needs.release-risk.outputs.outcome == 'sign-off-required'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Revalidate authorization envelope
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name "scruffy-approval-${{ inputs.candidate_sha }}"
-          test "$(jq -r .report_id approval-attestation.json)" = "${{ needs.release-risk.outputs.report_id }}"
-          test "$(jq -r .candidate_sha approval-attestation.json)" = "${{ needs.release-risk.outputs.candidate_sha }}"
-          test "$(jq -r .artifact_digest approval-attestation.json)" = "${{ needs.release-risk.outputs.artifact_digest }}"
-          test "$(jq -r .target_environment approval-attestation.json)" = "${{ inputs.target_environment }}"
-          test "$(jq -r .responsibility_accepted approval-attestation.json)" = "true"
-          test "$(jq -r .responsibility_accepted_by approval-attestation.json)" = "$(jq -r .reviewer approval-attestation.json)"
-          echo "## Shadow deployment authorized after human exception" >> "$GITHUB_STEP_SUMMARY"
-          echo "Approval and artifact envelope revalidated. No real deployment is performed by this lab workflow." >> "$GITHUB_STEP_SUMMARY"
+  release-authority-shadow:
+    name: Hosted Scruffy shadow authorization
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    # Immutable service-owned workflow pin. Do not replace with a moving ref.
+    uses: esbenwiberg/scruffy/.github/workflows/release-authority-shadow.yml@bf64208d8633c0fb5921bcd1ef8300d79e63b78c
+    with:
+      candidate_sha: ${{ inputs.candidate_sha }}
+      previous_release_sha: ${{ inputs.previous_release_sha }}
+      artifact_digest: ${{ needs.build.outputs.artifact_digest }}
+      target_environment: ${{ inputs.target_environment }}
+      exception_rationale: ${{ inputs.exception_rationale }}
+      responsibility_accepted: ${{ inputs.responsibility_accepted }}
